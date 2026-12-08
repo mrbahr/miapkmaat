@@ -1,17 +1,28 @@
 import json
 import re
 import sys
+import time
 import requests
 from bs4 import BeautifulSoup
 
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+
 MATCHES_CENTER_URL = "https://www.yallakora.com/matches-center"
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-    )
+BASE_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+    "Referer": "https://www.yallakora.com/",
+    "Upgrade-Insecure-Requests": "1",
 }
+
+FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
 
 STATUS_MAP = {
     "finish": "FINISHED",
@@ -32,6 +43,29 @@ def fix_logo_url(url):
     if url is None:
         return None
     return url.replace("\\", "/")
+
+
+def fetch_html():
+    last_error = None
+    for attempt in range(3):
+        try:
+            if cffi_requests is not None:
+                resp = cffi_requests.get(
+                    MATCHES_CENTER_URL,
+                    headers=BASE_HEADERS,
+                    impersonate="chrome",
+                    timeout=25,
+                )
+            else:
+                headers = dict(BASE_HEADERS)
+                headers["User-Agent"] = FALLBACK_USER_AGENT
+                resp = requests.get(MATCHES_CENTER_URL, headers=headers, timeout=25)
+            resp.raise_for_status()
+            return resp.text
+        except Exception as e:
+            last_error = e
+            time.sleep(3 * (attempt + 1))
+    raise last_error
 
 
 def parse_matches_center_html(html):
@@ -103,9 +137,11 @@ def parse_matches_center_html(html):
 
 
 def main():
-    resp = requests.get(MATCHES_CENTER_URL, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    data = parse_matches_center_html(resp.text)
+    html = fetch_html()
+    data = parse_matches_center_html(html)
+
+    if not data:
+        raise RuntimeError("No tournaments parsed, keeping the previous matches.json")
 
     with open("matches.json", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
